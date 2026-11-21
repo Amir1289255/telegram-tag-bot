@@ -31,25 +31,29 @@ def save_db(data):
 db = load_db()
 active_tasks = {}
 
-# ================== سیستم ضدبلاک هوشمند ==================
+# ================== سیستم ضدبلاک هوشمند (قوی‌تر و سریع‌تر) ==================
 class SmartAntiBlock:
     def __init__(self):
-        self.base_delay = 25
-        self.min_delay = 15
-        self.max_delay = 45
+        # زمان‌ها رو کمتر کردیم که سریع‌تر بشه، ولی هنوز امنه
+        self.min_delay = 6   
+        self.max_delay = 12  
         self.consecutive_errors = 0
-        self.current_delay = self.base_delay
 
-    def get_random_delay(self):
-        delay = random.uniform(self.min_delay, self.max_delay)
+    def get_random_delay(self, content_count):
+        # اگه تنوع محتوا بالا باشه (بیشتر از ۵ تا)، سریع‌تر می‌فرسته
+        speed_factor = 0.5 if content_count > 5 else 1.0
+        
+        delay = random.uniform(self.min_delay, self.max_delay) * speed_factor
+        
+        # اگه خطا داشتیم، زمان رو بیشتر کن
         if self.consecutive_errors > 0:
-            delay += self.consecutive_errors * 10
-        return min(delay, self.max_delay + 60)
+            delay += self.consecutive_errors * 5
+            
+        return min(delay, self.max_delay + 30)
 
     def on_error(self, error_msg):
         if "Flood" in error_msg or "Too Many" in error_msg:
             self.consecutive_errors += 1
-            self.current_delay = min(self.current_delay + 10, 120)
             return True
         return False
 
@@ -173,10 +177,35 @@ async def cmd_id(update, context):
 async def cmd_targets(update, context):
     if not await is_admin(update, context): return
     targets = db.get(SHARED_KEY, {}).get("targets", [])
-    if not targets: return await update.message.reply_text("📭 لیست خالیه.")
+    if not targets: 
+        return await update.message.reply_text("📭 لیست خالیه.")
+    
     text = "🎯 **لیست انگشت‌شده‌ها:**\n\n"
-    for i, t in enumerate(targets, 1): text += f"{i}. {t['name']} (`{t['id']}`)\n"
+    for i, t in enumerate(targets, 1):
+        text += f"{i}. {t['name']} (`{t['id']}`)\n"
+    
     await update.message.reply_text(text, parse_mode="Markdown")
+    
+    keyboard = []
+    for i, t in enumerate(targets):
+        keyboard.append([InlineKeyboardButton(f"🗑️ حذف {t['name']}", callback_data=f"del_id_{i}")])
+    
+    await update.message.reply_text("👇 برای حذف، روی دکمه مربوطه بزن:", reply_markup=InlineKeyboardMarkup(keyboard))
+
+async def handle_delete_id(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    if not await is_admin(update, context): return await query.edit_message_text("⛔ فقط سازنده ربات.")
+    try:
+        index = int(query.data.split("_")[2])
+        targets = db.get(SHARED_KEY, {}).get("targets", [])
+        if index < 0 or index >= len(targets): return await query.edit_message_text("❌ این آیدی دیگه وجود نداره.")
+        removed = targets.pop(index)
+        db[SHARED_KEY]["targets"] = targets
+        save_db(db)
+        await query.edit_message_text(f"🗑️ {removed['name']} با موفقیت حذف شد. کل: {len(targets)}")
+    except Exception as e:
+        await query.edit_message_text(f"❌ خطا: {e}")
 
 async def cmd_clear_ids(update, context):
     if not await is_admin(update, context): return
@@ -215,29 +244,24 @@ async def cmd_status(update, context):
 async def spam_loop(chat_id, context, reply_to=None):
     sent = 0
     smart = SmartAntiBlock()
-    
     while active_tasks.get(chat_id, {}).get("running"):
         data = db.get(SHARED_KEY, {})
-        messages = data.get("messages", [])
-        gifs = data.get("gifs", [])
-        stickers = data.get("stickers", [])
-        photos = data.get("photos", [])
-        videos = data.get("videos", [])
+        messages, gifs, stickers, photos, videos = data.get("messages", []), data.get("gifs", []), data.get("stickers", []), data.get("photos", []), data.get("videos", [])
         targets = data.get("targets", [])
-        
         if not targets: break
         
         tags = ""
         for t in targets:
             if isinstance(t["id"], str) and t["id"].startswith("@"): tags += f'<a href="https://t.me/{t["id"][1:]}">{t["name"]}</a> '
             elif isinstance(t["id"], int): tags += f'<a href="tg://user?id={t["id"]}">{t["name"]}</a> '
-
+        
         kinds = []
         if messages: kinds.append("text")
         if gifs: kinds.append("gif")
         if stickers: kinds.append("sticker")
         if photos: kinds.append("photo")
         if videos: kinds.append("video")
+        
         kind = random.choice(kinds)
         
         try:
@@ -247,20 +271,18 @@ async def spam_loop(chat_id, context, reply_to=None):
             if kind == "text":
                 msg = await context.bot.send_message(text=f"{tags} {random.choice(messages)}", **send_args)
             elif kind == "gif":
-                caption = f"{tags} {random.choice(messages) if messages else ''}"
-                msg = await context.bot.send_animation(animation=random.choice(gifs), caption=caption.strip(), **send_args)
+                msg = await context.bot.send_animation(animation=random.choice(gifs), caption=f"{tags} {random.choice(messages) if messages else ''}".strip(), **send_args)
             elif kind == "sticker":
                 msg = await context.bot.send_sticker(sticker=random.choice(stickers), **send_args)
             elif kind == "photo":
-                caption = f"{tags} {random.choice(messages) if messages else ''}"
-                msg = await context.bot.send_photo(photo=random.choice(photos), caption=caption.strip(), **send_args)
+                msg = await context.bot.send_photo(photo=random.choice(photos), caption=f"{tags} {random.choice(messages) if messages else ''}".strip(), **send_args)
             elif kind == "video":
-                caption = f"{tags} {random.choice(messages) if messages else ''}"
-                msg = await context.bot.send_video(video=random.choice(videos), caption=caption.strip(), **send_args)
+                msg = await context.bot.send_video(video=random.choice(videos), caption=f"{tags} {random.choice(messages) if messages else ''}".strip(), **send_args)
             
             sent += 1
             smart.on_success()
             
+            # حذف خودکار اگه تنظیم شده باشه
             cfg = data.get("config", {})
             autodelete = cfg.get("autodelete", 0)
             if autodelete > 0: asyncio.create_task(auto_delete(msg, autodelete))
@@ -268,12 +290,15 @@ async def spam_loop(chat_id, context, reply_to=None):
         except Exception as e:
             err = str(e)
             if smart.on_error(err):
-                await asyncio.sleep(60)
+                await asyncio.sleep(30) # صبر کمتر نسبت به قبل
             elif "Forbidden" in err:
                 active_tasks[chat_id]["running"] = False
                 return
         
-        delay = smart.get_random_delay()
+        # تاخیر تصادفی و هوشمند
+        content_count = len(kinds)
+        delay = smart.get_random_delay(content_count)
+        
         for _ in range(int(delay)):
             if not active_tasks.get(chat_id, {}).get("running"): return
             await asyncio.sleep(1)
@@ -328,8 +353,7 @@ async def menu_handler(update, context):
         if active_tasks.get(chat_id, {}).get("running"):
             active_tasks[chat_id]["running"] = False
             await q.edit_message_text("🛑 نکنش! (متوقف شد)")
-        else:
-            await q.edit_message_text("⚠️ خاموشه.")
+        else: await q.edit_message_text("⚠️ خاموشه.")
     elif q.data == "menu_status":
         d = db.get(SHARED_KEY, {})
         running = active_tasks.get(chat_id, {}).get("running", False)
@@ -344,13 +368,13 @@ async def cmd_help(update, context):
         "   🤖 **راهنمای جامع ربات**\n"
         "╰──────────────────╯\n\n"
         "🚀 **کنترل و اجرا**\n"
-        "├ `.بکنش` ➔ شروع اسپم (روی پیام ریپلای کنی، ریپلای میشه)\n"
+        "├ `.بکنش` ➔ شروع اسپم (ریپلای = ریپلای)\n"
         "├ `.نکنش` ➔ توقف فوری\n"
-        "├ `.وضعیت` ➔ آمار ربات (تعداد متن، گیف و...)\n"
-        "└ `.منو` ➔ منوی شیشه‌ای مدیریت\n\n"
+        "├ `.وضعیت` ➔ آمار ربات\n"
+        "└ `.منو` ➔ منوی شیشه‌ای\n\n"
         "🎯 **مدیریت آیدی‌ها**\n"
         "├ `.انگشتش کن @user` ➔ ذخیره آیدی (یا ریپلای + دستور)\n"
-        "├ `.تگ‌ها` ➔ لیست کسایی که انگشت شدن\n"
+        "├ `.تگ‌ها` ➔ لیست آیدی‌ها با دکمه حذف\n"
         "└ `.پاک_ایدی` ➔ پاک کردن کل لیست آیدی‌ها\n\n"
         "📝 **مدیریت متن‌ها** (فقط چت خصوصی)\n"
         "├ `.متن` ➔ شروع جمع‌آوری متن\n"
@@ -383,12 +407,15 @@ async def cmd_help(update, context):
 async def handle_text_cmds(update, context):
     t = update.message.text
     if not t.startswith("."): return
-    p = t[1:].split()
-    if not p: return
-    cmd = p[0]
-    context.args = p[1:]
+    parts = t[1:].split()
+    if not parts: return
+    cmd = parts[0]
     
-    # نرمال‌سازی دستور (جایگزینی فاصله با زیرخط و حذف فاصله‌های اضافه)
+    if cmd == "انگشتش" and parts[1:] and parts[1] == "کن":
+        context.args = parts[2:]
+    else:
+        context.args = parts[1:]
+    
     cmd_clean = cmd.replace(" ", "_").strip()
     
     routes = {
@@ -399,13 +426,10 @@ async def handle_text_cmds(update, context):
         "پاک_عکس": cmd_clear_photos, "پاک_ویدیو": cmd_clear_videos,
         "بکنش": cmd_start, "نکنش": cmd_stop, "وضعیت": cmd_status,
         "ادمین": cmd_add_admin, "حذف_ادمین": cmd_remove_admin, "منو": cmd_menu,
-        "راهنما": cmd_help,
+        "راهنما": cmd_help, "تگ‌ها": cmd_targets, "پاک_ایدی": cmd_clear_ids,
     }
     
-    # دستورات مربوط به آیدی (چند حالت مختلف)
-    id_commands = ["انگشتش_کن", "انگشتش", "ایدی", "id"]
-    
-    if cmd_clean in id_commands:
+    if cmd_clean in ["انگشتش", "انگشتش_کن", "ایدی", "id"]:
         await cmd_id(update, context)
     elif cmd_clean in routes:
         await routes[cmd_clean](update, context)
@@ -415,6 +439,7 @@ def main():
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND & filters.Regex(r'^\.'), handle_text_cmds))
     app.add_handler(CallbackQueryHandler(handle_done, pattern="^done_"))
     app.add_handler(CallbackQueryHandler(menu_handler, pattern="^menu_"))
+    app.add_handler(CallbackQueryHandler(handle_delete_id, pattern="^del_id_"))
     app.add_handler(MessageHandler(filters.ALL & ~filters.COMMAND & ~filters.Regex(r'^\.'), handle_incoming))
     
     class HC(BaseHTTPRequestHandler):
