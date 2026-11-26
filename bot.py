@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 # ⬇️ این دو خط رو با اطلاعات خودت پر کن ⬇️
 TOKEN = "8954928840:AAEnxOYM5D4YlZ9AQQTnVWnZzjjvZNH-hyg"
-OWNER_ID = 6112141058
+OWNER_ID = 8217242114
 
 DB_FILE = "db.json"
 SHARED_KEY = "shared_data"
