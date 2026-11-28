@@ -5,50 +5,85 @@ import json
 import os
 import threading
 import urllib.request
+import urllib.parse
+import base64
 import time
 import random
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 # ⬇️ این دو خط رو با اطلاعات خودت پر کن ⬇️
 TOKEN = "8954928840:AAEnxOYM5D4YlZ9AQQTnVWnZzjjvZNH-hyg"
-OWNER_ID = 8217242114
+OWNER_ID = 8217242114  # آیدی عددی خودت
 
-DB_FILE = "db.json"
-SHARED_KEY = "shared_data"
+# ⬇️ تنظیمات گیت‌هاب ⬇️
+GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "")
+GITHUB_REPO = "Amir128925/telegram-tag-bot"
+GITHUB_DB_FILE = "db.json"
+
 WAITING_FOR = {}
 TEMP_DATA = {}
 
+# ================== توابع گیت‌هاب ==================
 def load_db():
-    if os.path.exists(DB_FILE):
-        with open(DB_FILE, "r", encoding="utf-8") as f:
-            return json.load(f)
-    return {}
+    url = f"https://api.github.com/repos/{GITHUB_REPO}/contents/{GITHUB_DB_FILE}"
+    req = urllib.request.Request(url)
+    req.add_header("Authorization", f"token {GITHUB_TOKEN}")
+    req.add_header("Accept", "application/vnd.github.v3.raw")
+    try:
+        with urllib.request.urlopen(req) as response:
+            content = response.read().decode("utf-8")
+            return json.loads(content)
+    except Exception as e:
+        print(f"خطا در خواندن از گیت‌هاب: {e}")
+        return {}
 
 def save_db(data):
-    with open(DB_FILE, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
+    url = f"https://api.github.com/repos/{GITHUB_REPO}/contents/{GITHUB_DB_FILE}"
+    
+    # گرفتن sha فعلی
+    req = urllib.request.Request(url)
+    req.add_header("Authorization", f"token {GITHUB_TOKEN}")
+    try:
+        with urllib.request.urlopen(req) as response:
+            res_data = json.loads(response.read().decode("utf-8"))
+            sha = res_data.get("sha")
+    except:
+        sha = None
 
+    content = json.dumps(data, ensure_ascii=False, indent=2)
+    encoded = base64.b64encode(content.encode("utf-8")).decode("utf-8")
+    
+    payload = {
+        "message": "Update db.json by bot",
+        "content": encoded
+    }
+    if sha:
+        payload["sha"] = sha
+
+    req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), method="PUT")
+    req.add_header("Authorization", f"token {GITHUB_TOKEN}")
+    req.add_header("Content-Type", "application/json")
+    try:
+        urllib.request.urlopen(req)
+    except Exception as e:
+        print(f"خطا در ذخیره توی گیت‌هاب: {e}")
+
+# ================== متغیرها ==================
 db = load_db()
 active_tasks = {}
 
-# ================== سیستم ضدبلاک هوشمند (قوی‌تر و سریع‌تر) ==================
+# ================== سیستم ضدبلاک هوشمند ==================
 class SmartAntiBlock:
     def __init__(self):
-        # زمان‌ها رو کمتر کردیم که سریع‌تر بشه، ولی هنوز امنه
-        self.min_delay = 6   
-        self.max_delay = 12  
+        self.min_delay = 6
+        self.max_delay = 12
         self.consecutive_errors = 0
 
     def get_random_delay(self, content_count):
-        # اگه تنوع محتوا بالا باشه (بیشتر از ۵ تا)، سریع‌تر می‌فرسته
         speed_factor = 0.5 if content_count > 5 else 1.0
-        
         delay = random.uniform(self.min_delay, self.max_delay) * speed_factor
-        
-        # اگه خطا داشتیم، زمان رو بیشتر کن
         if self.consecutive_errors > 0:
             delay += self.consecutive_errors * 5
-            
         return min(delay, self.max_delay + 30)
 
     def on_error(self, error_msg):
@@ -98,16 +133,15 @@ async def handle_done(update: Update, context: ContextTypes.DEFAULT_TYPE):
     del WAITING_FOR[uid]
     if not data: return await query.edit_message_text("❌ هیچ چیزی نفرستادی.")
     
-    db.setdefault(SHARED_KEY, {})
     key = {"text": "messages", "gif": "gifs", "sticker": "stickers", "photo": "photos", "video": "videos"}[kind]
-    db[SHARED_KEY].setdefault(key, [])
+    db.setdefault(key, [])
     added = 0
     for item in data:
-        if item not in db[SHARED_KEY][key]:
-            db[SHARED_KEY][key].append(item)
+        if item not in db[key]:
+            db[key].append(item)
             added += 1
     save_db(db)
-    await query.edit_message_text(f"✅ {added} {kind} ذخیره شد. کل: {len(db[SHARED_KEY][key])}")
+    await query.edit_message_text(f"✅ {added} {kind} ذخیره شد. کل: {len(db[key])}")
 
 async def handle_incoming(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
@@ -125,7 +159,7 @@ async def handle_incoming(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # ================== مدیریت لیست‌ها ==================
 async def list_items(update, context, key, title):
     if not await is_admin(update, context): return
-    items = db.get(SHARED_KEY, {}).get(key, [])
+    items = db.get(key, [])
     if not items: return await update.message.reply_text("📭 لیست خالیه.")
     text = f"**{title}**\n\n"
     for i, item in enumerate(items, 1):
@@ -141,8 +175,8 @@ async def cmd_videos_list(update, context): await list_items(update, context, "v
 
 async def clear_items(update, context, key, name):
     if not await is_admin(update, context): return
-    if SHARED_KEY in db and key in db[SHARED_KEY]:
-        del db[SHARED_KEY][key]
+    if key in db:
+        del db[key]
         save_db(db)
         await update.message.reply_text(f"🗑️ لیست {name} پاک شد.")
 
@@ -164,19 +198,19 @@ async def cmd_id(update, context):
             a = arg.lstrip("@")
             targets.append({"id": int(a) if a.isdigit() else f"@{a}", "name": a})
     if not targets: return await update.message.reply_text("`.انگشتش کن @user` یا ریپلای + `.انگشتش کن`", parse_mode="Markdown")
-    db.setdefault(SHARED_KEY, {}).setdefault("targets", [])
-    ex = [str(t["id"]) for t in db[SHARED_KEY]["targets"]]
+    db.setdefault("targets", [])
+    ex = [str(t["id"]) for t in db["targets"]]
     added = 0
     for t in targets:
         if str(t["id"]) not in ex:
-            db[SHARED_KEY]["targets"].append(t)
+            db["targets"].append(t)
             added += 1
     save_db(db)
-    await update.message.reply_text(f"✅ {added} نفر انگشت شد. کل: {len(db[SHARED_KEY]['targets'])}")
+    await update.message.reply_text(f"✅ {added} نفر انگشت شد. کل: {len(db['targets'])}")
 
 async def cmd_targets(update, context):
     if not await is_admin(update, context): return
-    targets = db.get(SHARED_KEY, {}).get("targets", [])
+    targets = db.get("targets", [])
     if not targets: 
         return await update.message.reply_text("📭 لیست خالیه.")
     
@@ -198,10 +232,10 @@ async def handle_delete_id(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await is_admin(update, context): return await query.edit_message_text("⛔ فقط سازنده ربات.")
     try:
         index = int(query.data.split("_")[2])
-        targets = db.get(SHARED_KEY, {}).get("targets", [])
+        targets = db.get("targets", [])
         if index < 0 or index >= len(targets): return await query.edit_message_text("❌ این آیدی دیگه وجود نداره.")
         removed = targets.pop(index)
-        db[SHARED_KEY]["targets"] = targets
+        db["targets"] = targets
         save_db(db)
         await query.edit_message_text(f"🗑️ {removed['name']} با موفقیت حذف شد. کل: {len(targets)}")
     except Exception as e:
@@ -209,17 +243,16 @@ async def handle_delete_id(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def cmd_clear_ids(update, context):
     if not await is_admin(update, context): return
-    if SHARED_KEY in db and "targets" in db[SHARED_KEY]:
-        del db[SHARED_KEY]["targets"]; save_db(db)
+    if "targets" in db:
+        del db["targets"]; save_db(db)
         await update.message.reply_text("🗑️ لیست انگشت‌شده‌ها پاک شد.")
 
 # ================== شروع و توقف ==================
 async def cmd_start(update, context):
     if not await is_admin(update, context): return
     chat_id = str(update.effective_chat.id)
-    data = db.get(SHARED_KEY, {})
-    if not data.get("targets"): return await update.message.reply_text("❌ اول انگشتش کن.")
-    if not any(data.get(k) for k in ["messages", "gifs", "stickers", "photos", "videos"]):
+    if not db.get("targets"): return await update.message.reply_text("❌ اول انگشتش کن.")
+    if not any(db.get(k) for k in ["messages", "gifs", "stickers", "photos", "videos"]):
         return await update.message.reply_text("❌ هیچ محتوایی ذخیره نکردی.")
     if active_tasks.get(chat_id, {}).get("running"): return await update.message.reply_text("⚠️ قبلاً فعاله.")
     active_tasks[chat_id] = {"running": True}
@@ -236,18 +269,27 @@ async def cmd_stop(update, context):
 
 async def cmd_status(update, context):
     if not await is_admin(update, context): return
-    d = db.get(SHARED_KEY, {})
+    d = db
     running = active_tasks.get(str(update.effective_chat.id), {}).get("running", False)
-    await update.message.reply_text(f"📊 انگشت‌شده‌ها: {len(d.get('targets', []))}\nمتن: {len(d.get('messages', []))}\nگیف: {len(d.get('gifs', []))}\nوضعیت: {'🟢 در حال بکنش' if running else '🔴 خاموش'}")
+    await update.message.reply_text(
+        f"📊 **وضعیت ربات:**\n\n"
+        f"🎯 آیدی‌ها: {len(d.get('targets', []))}\n"
+        f"📝 متن‌ها: {len(d.get('messages', []))}\n"
+        f"🎬 گیف‌ها: {len(d.get('gifs', []))}\n"
+        f"📸 عکس‌ها: {len(d.get('photos', []))}\n"
+        f"🎥 ویدیوها: {len(d.get('videos', []))}\n"
+        f"🖼️ استیکرها: {len(d.get('stickers', []))}\n\n"
+        f"وضعیت: {'🟢 در حال بکنش' if running else '🔴 خاموش'}",
+        parse_mode="Markdown"
+    )
 
 # ================== حلقه اسپم ==================
 async def spam_loop(chat_id, context, reply_to=None):
     sent = 0
     smart = SmartAntiBlock()
     while active_tasks.get(chat_id, {}).get("running"):
-        data = db.get(SHARED_KEY, {})
-        messages, gifs, stickers, photos, videos = data.get("messages", []), data.get("gifs", []), data.get("stickers", []), data.get("photos", []), data.get("videos", [])
-        targets = data.get("targets", [])
+        messages, gifs, stickers, photos, videos = db.get("messages", []), db.get("gifs", []), db.get("stickers", []), db.get("photos", []), db.get("videos", [])
+        targets = db.get("targets", [])
         if not targets: break
         
         tags = ""
@@ -282,31 +324,19 @@ async def spam_loop(chat_id, context, reply_to=None):
             sent += 1
             smart.on_success()
             
-            # حذف خودکار اگه تنظیم شده باشه
-            cfg = data.get("config", {})
-            autodelete = cfg.get("autodelete", 0)
-            if autodelete > 0: asyncio.create_task(auto_delete(msg, autodelete))
-            
         except Exception as e:
             err = str(e)
             if smart.on_error(err):
-                await asyncio.sleep(30) # صبر کمتر نسبت به قبل
+                await asyncio.sleep(30)
             elif "Forbidden" in err:
                 active_tasks[chat_id]["running"] = False
                 return
         
-        # تاخیر تصادفی و هوشمند
         content_count = len(kinds)
         delay = smart.get_random_delay(content_count)
-        
         for _ in range(int(delay)):
             if not active_tasks.get(chat_id, {}).get("running"): return
             await asyncio.sleep(1)
-
-async def auto_delete(msg, seconds):
-    await asyncio.sleep(seconds)
-    try: await msg.delete()
-    except: pass
 
 # ================== ادمین ==================
 async def cmd_add_admin(update, context):
@@ -343,8 +373,7 @@ async def menu_handler(update, context):
     await q.answer()
     chat_id = str(q.message.chat.id)
     if q.data == "menu_start":
-        data = db.get(SHARED_KEY, {})
-        if not data.get("targets"): return await q.edit_message_text("❌ اول انگشتش کن.")
+        if not db.get("targets"): return await q.edit_message_text("❌ اول انگشتش کن.")
         if active_tasks.get(chat_id, {}).get("running"): return await q.edit_message_text("⚠️ قبلاً فعاله.")
         active_tasks[chat_id] = {"running": True}
         asyncio.create_task(spam_loop(chat_id, context))
@@ -355,13 +384,12 @@ async def menu_handler(update, context):
             await q.edit_message_text("🛑 نکنش! (متوقف شد)")
         else: await q.edit_message_text("⚠️ خاموشه.")
     elif q.data == "menu_status":
-        d = db.get(SHARED_KEY, {})
         running = active_tasks.get(chat_id, {}).get("running", False)
-        await q.edit_message_text(f"📊 انگشت‌شده‌ها: {len(d.get('targets', []))} | متن: {len(d.get('messages', []))} | وضعیت: {'🟢 در حال بکنش' if running else '🔴 خاموش'}")
+        await q.edit_message_text(f"📊 انگشت‌شده‌ها: {len(db.get('targets', []))} | متن: {len(db.get('messages', []))} | وضعیت: {'🟢 در حال بکنش' if running else '🔴 خاموش'}")
     elif q.data == "menu_help":
         await q.edit_message_text("📖 راهنما: `.راهنما` رو بزن.", parse_mode="Markdown")
 
-# ================== راهنمای خوشگل ==================
+# ================== راهنما ==================
 async def cmd_help(update, context):
     help_text = (
         "╭──────────────────╮\n"
