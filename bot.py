@@ -73,6 +73,35 @@ async def handle_done(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def handle_incoming(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
+    
+    # بررسی حالت بازیابی بکاپ
+    if uid in WAITING_FOR and WAITING_FOR[uid] == "restore":
+        if update.message.document:
+            try:
+                file = await update.message.document.get_file()
+                file_bytes = await file.download_as_bytearray()
+                new_data = json.loads(file_bytes.decode("utf-8"))
+                global db
+                db = new_data
+                save_db(db)
+                del WAITING_FOR[uid]
+                await update.message.reply_text(
+                    "✅ **اطلاعات با موفقیت بازیابی شد!**\n\n"
+                    f"📝 متن‌ها: {len(db.get('messages', []))}\n"
+                    f"🎯 آیدی‌ها: {len(db.get('targets', []))}\n"
+                    f"🎬 گیف‌ها: {len(db.get('gifs', []))}\n"
+                    f"📸 عکس‌ها: {len(db.get('photos', []))}\n"
+                    f"🖼️ استیکرها: {len(db.get('stickers', []))}\n"
+                    f"🎥 ویدیوها: {len(db.get('videos', []))}"
+                )
+            except Exception as e:
+                await update.message.reply_text(f"❌ خطا در بازیابی: {e}")
+            return
+        else:
+            await update.message.reply_text("⚠️ لطفاً فایل `backup_db.json` رو بفرست.")
+            return
+
+    # حالت جمع‌آوری معمولی
     if uid not in WAITING_FOR: return
     kind = WAITING_FOR[uid]; msg = update.message
     if kind == "text" and msg.text: TEMP_DATA[uid].append(msg.text.strip())
@@ -103,6 +132,38 @@ async def cmd_id(update, context):
     save_db(db)
     await update.message.reply_text(f"✅ {added} نفر انگشت شد. کل: {len(db['targets'])}")
 
+# ================== نمایش و پاک کردن لیست‌ها ==================
+async def list_items(update, context, key, title):
+    if not await is_admin(update, context): return
+    items = db.get(key, [])
+    if not items: return await update.message.reply_text("📭 لیست خالیه.")
+    text = f"**{title}**\n\n"
+    for i, item in enumerate(items, 1):
+        preview = item if key == "messages" else f"`{item[:20]}...`"
+        text += f"{i}. {preview}\n"
+    await update.message.reply_text(text, parse_mode="Markdown")
+
+async def cmd_texts_list(update, context): await list_items(update, context, "messages", "📝 لیست متن‌ها")
+async def cmd_gifs_list(update, context): await list_items(update, context, "gifs", "🎬 لیست گیف‌ها")
+async def cmd_stickers_list(update, context): await list_items(update, context, "stickers", "🖼️ لیست استیکرها")
+async def cmd_photos_list(update, context): await list_items(update, context, "photos", "📸 لیست عکس‌ها")
+async def cmd_videos_list(update, context): await list_items(update, context, "videos", "🎥 لیست ویدیوها")
+
+async def clear_items(update, context, key, name):
+    if not await is_admin(update, context): return
+    if key in db:
+        del db[key]
+        save_db(db)
+        await update.message.reply_text(f"🗑️ لیست {name} پاک شد.")
+    else:
+        await update.message.reply_text("❌ لیستی برای پاک کردن وجود ندارد.")
+
+async def cmd_clear_texts(update, context): await clear_items(update, context, "messages", "متن‌ها")
+async def cmd_clear_gifs(update, context): await clear_items(update, context, "gifs", "گیف‌ها")
+async def cmd_clear_stickers(update, context): await clear_items(update, context, "stickers", "استیکرها")
+async def cmd_clear_photos(update, context): await clear_items(update, context, "photos", "عکس‌ها")
+async def cmd_clear_videos(update, context): await clear_items(update, context, "videos", "ویدیوها")
+
 # ================== منو ==================
 async def cmd_menu(update, context):
     if not await is_admin(update, context): return
@@ -110,7 +171,8 @@ async def cmd_menu(update, context):
         [InlineKeyboardButton("📊 آمار", callback_data="menu_status"), InlineKeyboardButton("👥 ادمین‌ها", callback_data="menu_admins")],
         [InlineKeyboardButton("🎬 گیف‌ها", callback_data="menu_gifs"), InlineKeyboardButton("🎯 تگ‌ها", callback_data="menu_targets")],
         [InlineKeyboardButton("🛑 خاموش همه", callback_data="menu_stop"), InlineKeyboardButton("🚀 شروع اسپم", callback_data="menu_start")],
-        [InlineKeyboardButton("📥 بکاپ", callback_data="menu_backup"), InlineKeyboardButton("📖 راهنما", callback_data="menu_help")],
+        [InlineKeyboardButton("📥 بکاپ", callback_data="menu_backup"), InlineKeyboardButton("♻️ بازیابی", callback_data="menu_restore")],
+        [InlineKeyboardButton("📖 راهنما", callback_data="menu_help")],
     ]
     text = "⚙️ **پنل مدیریت ربات**\n\n"
     text += f"📊 پیام‌ها: {len(db.get('messages', []))} | 👥 ادمین‌ها: {len(db.get('allowed_admins', [OWNER_ID]))}\n"
@@ -159,6 +221,48 @@ async def menu_handler(update, context):
             await q.edit_message_text("✅ فایل بکاپ ارسال شد.")
         except Exception as e:
             await q.edit_message_text(f"❌ خطا: {e}")
+    elif q.data == "menu_restore":
+        WAITING_FOR[q.from_user.id] = "restore"
+        await q.edit_message_text("♻️ **حالت بازیابی فعال شد.**\n\nحالا فایل `backup_db.json` رو برام بفرست تا اطلاعات رو برگردونم.")
+
+# ================== مدیریت ادمین‌ها ==================
+async def cmd_add_admin(update, context):
+    if update.effective_user.id != OWNER_ID: 
+        return await update.message.reply_text("⛔ فقط سازنده اصلی.")
+    if not context.args: 
+        return await update.message.reply_text("فرمت: `.ادمین 123456789`", parse_mode="Markdown")
+    try:
+        nid = int(context.args[0])
+        admins = db.get("allowed_admins", [OWNER_ID])
+        if nid not in admins:
+            admins.append(nid)
+            db["allowed_admins"] = admins
+            save_db(db)
+            await update.message.reply_text(f"✅ {nid} ادمین شد.")
+        else:
+            await update.message.reply_text("⚠️ از قبل ادمین هست.")
+    except ValueError:
+        await update.message.reply_text("❌ آیدی باید عدد باشه.")
+
+async def cmd_remove_admin(update, context):
+    if update.effective_user.id != OWNER_ID:
+        return await update.message.reply_text("⛔ فقط سازنده اصلی.")
+    if not context.args:
+        return await update.message.reply_text("فرمت: `.حذف_ادمین 123456789`", parse_mode="Markdown")
+    try:
+        rid = int(context.args[0])
+        admins = db.get("allowed_admins", [OWNER_ID])
+        if rid == OWNER_ID:
+            return await update.message.reply_text("❌ نمی‌تونی خودت رو حذف کنی.")
+        if rid in admins:
+            admins.remove(rid)
+            db["allowed_admins"] = admins
+            save_db(db)
+            await update.message.reply_text(f"🗑️ {rid} حذف شد.")
+        else:
+            await update.message.reply_text("⚠️ این کاربر ادمین نیست.")
+    except ValueError:
+        await update.message.reply_text("❌ آیدی باید عدد باشه.")
 
 # ================== حلقه اسپم ==================
 async def spam_loop(chat_id, context):
@@ -225,7 +329,13 @@ async def cmd_help(update, context):
         "🎬 `.گیف` ➔ جمع‌آوری گیف (PV)\n"
         "🖼️ `.استیکر` ➔ جمع‌آوری استیکر (PV)\n"
         "📸 `.عکس` ➔ جمع‌آوری عکس (PV)\n"
-        "🎥 `.ویدیو` ➔ جمع‌آوری ویدیو (PV)\n"
+        "🎥 `.ویدیو` ➔ جمع‌آوری ویدیو (PV)\n\n"
+        "📝 `.متن‌ها` | `.پاک_متن`\n"
+        "🎬 `.لیست_گیف` | `.پاک_گیف`\n"
+        "🖼️ `.لیست_استیکر` | `.پاک_استیکر`\n"
+        "📸 `.لیست_عکس` | `.پاک_عکس`\n"
+        "🎥 `.لیست_ویدیو` | `.پاک_ویدیو`\n\n"
+        "👑 `.ادمین 123` | `.حذف_ادمین 123`\n"
     )
     await update.message.reply_text(text, parse_mode="Markdown")
 
@@ -241,7 +351,12 @@ async def handle_text_cmds(update, context):
     cmd_clean = cmd.replace(" ", "_").strip()
     routes = {
         "متن": cmd_text, "گیف": cmd_gif, "استیکر": cmd_sticker, "عکس": cmd_photo, "ویدیو": cmd_video,
+        "متن‌ها": cmd_texts_list, "لیست_گیف": cmd_gifs_list, "لیست_استیکر": cmd_stickers_list,
+        "لیست_عکس": cmd_photos_list, "لیست_ویدیو": cmd_videos_list,
+        "پاک_متن": cmd_clear_texts, "پاک_گیف": cmd_clear_gifs, "پاک_استیکر": cmd_clear_stickers,
+        "پاک_عکس": cmd_clear_photos, "پاک_ویدیو": cmd_clear_videos,
         "بکنش": cmd_start, "نکنش": cmd_stop, "منو": cmd_menu, "راهنما": cmd_help,
+        "ادمین": cmd_add_admin, "حذف_ادمین": cmd_remove_admin,
     }
     if cmd_clean in ["انگشتش", "انگشتش_کن", "ایدی", "id"]: await cmd_id(update, context)
     elif cmd_clean in routes: await routes[cmd_clean](update, context)
