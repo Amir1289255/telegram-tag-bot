@@ -180,35 +180,68 @@ async def cmd_menu(update, context):
     text += "⏱️ تاخیر: خودکار | 🔄 وضعیت: آماده"
     await update.message.reply_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode="Markdown")
 
+# ================== هندلر منو (شامل تگ‌ها با دکمه حذف) ==================
 async def menu_handler(update, context):
     q = update.callback_query; await q.answer()
     chat_id = str(q.message.chat.id)
+    
     if q.data == "menu_start":
         if not db.get("targets"): return await q.edit_message_text("❌ اول انگشتش کن.")
         if active_tasks.get(chat_id, {}).get("running"): return await q.edit_message_text("⚠️ قبلاً فعاله.")
         active_tasks[chat_id] = {"running": True}
         asyncio.create_task(spam_loop(chat_id, context))
         await q.edit_message_text("🚀 بکنش! (شروع شد)")
+        
     elif q.data == "menu_stop":
         if active_tasks.get(chat_id, {}).get("running"):
             active_tasks[chat_id]["running"] = False
             await q.edit_message_text("🛑 نکنش! (متوقف شد)")
-        else: await q.edit_message_text("⚠️ خاموشه.")
+        else: 
+            await q.edit_message_text("⚠️ خاموشه.")
+            
     elif q.data == "menu_status":
         running = active_tasks.get(chat_id, {}).get("running", False)
         await q.edit_message_text(f"📊 آیدی: {len(db.get('targets', []))} | متن: {len(db.get('messages', []))} | وضعیت: {'🟢 فعال' if running else '🔴 خاموش'}")
+        
     elif q.data == "menu_admins":
         admins = db.get("allowed_admins", [OWNER_ID])
         await q.edit_message_text(f"👥 لیست ادمین‌ها:\n" + "\n".join([f"`{a}`" for a in admins]))
+        
     elif q.data == "menu_gifs":
         await q.edit_message_text(f"🎬 تعداد گیف‌ها: {len(db.get('gifs', []))}")
+        
     elif q.data == "menu_targets":
         targets = db.get("targets", [])
-        if not targets: return await q.edit_message_text("📭 لیست خالیه.")
-        text = "🎯 لیست تگ‌ها:\n" + "\n".join([f"{i+1}. {t['name']}" for i, t in enumerate(targets[:10])])
-        await q.edit_message_text(text)
+        if not targets: 
+            return await q.edit_message_text("📭 لیست خالیه.")
+        
+        text = "🎯 **لیست تگ‌ها:**\n\n"
+        keyboard = []
+        for i, t in enumerate(targets):
+            text += f"{i+1}. {t['name']} (`{t['id']}`)\n"
+            keyboard.append([InlineKeyboardButton(f"🗑️ حذف {t['name']}", callback_data=f"del_id_{i}")])
+        
+        keyboard.append([InlineKeyboardButton("🔙 برگشت به منو", callback_data="menu_back")])
+        await q.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
+        
+    elif q.data == "menu_back":
+        # برگشت به منوی اصلی
+        kb = [
+            [InlineKeyboardButton("📊 آمار", callback_data="menu_status"), InlineKeyboardButton("👥 ادمین‌ها", callback_data="menu_admins")],
+            [InlineKeyboardButton("🎬 گیف‌ها", callback_data="menu_gifs"), InlineKeyboardButton("🎯 تگ‌ها", callback_data="menu_targets")],
+            [InlineKeyboardButton("🛑 خاموش همه", callback_data="menu_stop"), InlineKeyboardButton("🚀 شروع اسپم", callback_data="menu_start")],
+            [InlineKeyboardButton("📥 بکاپ", callback_data="menu_backup"), InlineKeyboardButton("♻️ بازیابی", callback_data="menu_restore")],
+            [InlineKeyboardButton("📖 راهنما", callback_data="menu_help")],
+        ]
+        text = "⚙️ **پنل مدیریت ربات**\n\n"
+        text += f"📊 پیام‌ها: {len(db.get('messages', []))} | 👥 ادمین‌ها: {len(db.get('allowed_admins', [OWNER_ID]))}\n"
+        text += f"🎯 تگ‌ها: {len(db.get('targets', []))} | 🎬 گیف: {len(db.get('gifs', []))}\n"
+        text += "⏱️ تاخیر: خودکار | 🔄 وضعیت: آماده"
+        await q.edit_message_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode="Markdown")
+        
     elif q.data == "menu_help":
         await q.edit_message_text("📖 راهنما:\n`.متن` (PV) | `.گیف` (PV) | `.بکنش` | `.نکنش`\n`.انگشتش کن @user`")
+        
     elif q.data == "menu_backup":
         try:
             backup_data = json.dumps(db, ensure_ascii=False, indent=2)
@@ -221,9 +254,29 @@ async def menu_handler(update, context):
             await q.edit_message_text("✅ فایل بکاپ ارسال شد.")
         except Exception as e:
             await q.edit_message_text(f"❌ خطا: {e}")
+            
     elif q.data == "menu_restore":
         WAITING_FOR[q.from_user.id] = "restore"
         await q.edit_message_text("♻️ **حالت بازیابی فعال شد.**\n\nحالا فایل `backup_db.json` رو برام بفرست تا اطلاعات رو برگردونم.")
+
+# ================== هندلر حذف تگ ==================
+async def handle_delete_id(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    if not await is_admin(update, context):
+        return await query.edit_message_text("⛔ فقط سازنده ربات.")
+    try:
+        index = int(query.data.split("_")[2])
+        targets = db.get("targets", [])
+        if index < 0 or index >= len(targets):
+            return await query.edit_message_text("❌ این آیدی دیگه وجود نداره.")
+        
+        removed = targets.pop(index)
+        db["targets"] = targets
+        save_db(db)
+        await query.edit_message_text(f"🗑️ {removed['name']} با موفقیت حذف شد. کل: {len(targets)}")
+    except Exception as e:
+        await query.edit_message_text(f"❌ خطا: {e}")
 
 # ================== مدیریت ادمین‌ها ==================
 async def cmd_add_admin(update, context):
@@ -382,6 +435,7 @@ def main():
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND & filters.Regex(r'^\.'), handle_text_cmds))
     app.add_handler(CallbackQueryHandler(handle_done, pattern="^done_"))
     app.add_handler(CallbackQueryHandler(menu_handler, pattern="^menu_"))
+    app.add_handler(CallbackQueryHandler(handle_delete_id, pattern="^del_id_"))
     app.add_handler(MessageHandler(filters.ALL & ~filters.COMMAND & ~filters.Regex(r'^\.'), handle_incoming))
     print("✅ ربات روشن شد...")
     app.run_polling()
