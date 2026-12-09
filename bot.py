@@ -323,7 +323,7 @@ async def spam_loop(chat_id, context):
         
         # ساخت متن تگ (اسم نمایشی = اولین متن ذخیره شده، لینک = پروفایل/پیوی طرف)
         tags_text = ""
-        display_name = messages[0] if messages else None
+        display_name = random.choice(messages) if messages else None
         for t in targets:
             name_to_show = display_name if display_name else t['name']
             if isinstance(t["id"], str) and t["id"].startswith("@"):
