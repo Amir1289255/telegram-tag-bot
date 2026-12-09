@@ -180,7 +180,7 @@ async def cmd_menu(update, context):
     text += "⏱️ تاخیر: خودکار | 🔄 وضعیت: آماده"
     await update.message.reply_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode="Markdown")
 
-# ================== هندلر منو (شامل تگ‌ها با دکمه حذف) ==================
+# ================== هندلر منو ==================
 async def menu_handler(update, context):
     q = update.callback_query; await q.answer()
     chat_id = str(q.message.chat.id)
@@ -214,18 +214,15 @@ async def menu_handler(update, context):
         targets = db.get("targets", [])
         if not targets: 
             return await q.edit_message_text("📭 لیست خالیه.")
-        
         text = "🎯 **لیست تگ‌ها:**\n\n"
         keyboard = []
         for i, t in enumerate(targets):
             text += f"{i+1}. {t['name']} (`{t['id']}`)\n"
             keyboard.append([InlineKeyboardButton(f"🗑️ حذف {t['name']}", callback_data=f"del_id_{i}")])
-        
         keyboard.append([InlineKeyboardButton("🔙 برگشت به منو", callback_data="menu_back")])
         await q.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
         
     elif q.data == "menu_back":
-        # برگشت به منوی اصلی
         kb = [
             [InlineKeyboardButton("📊 آمار", callback_data="menu_status"), InlineKeyboardButton("👥 ادمین‌ها", callback_data="menu_admins")],
             [InlineKeyboardButton("🎬 گیف‌ها", callback_data="menu_gifs"), InlineKeyboardButton("🎯 تگ‌ها", callback_data="menu_targets")],
@@ -270,7 +267,6 @@ async def handle_delete_id(update: Update, context: ContextTypes.DEFAULT_TYPE):
         targets = db.get("targets", [])
         if index < 0 or index >= len(targets):
             return await query.edit_message_text("❌ این آیدی دیگه وجود نداره.")
-        
         removed = targets.pop(index)
         db["targets"] = targets
         save_db(db)
@@ -317,17 +313,24 @@ async def cmd_remove_admin(update, context):
     except ValueError:
         await update.message.reply_text("❌ آیدی باید عدد باشه.")
 
-# ================== حلقه اسپم ==================
+# ================== حلقه اسپم (با تگ متنی دلخواه) ==================
 async def spam_loop(chat_id, context):
     sent = 0; consecutive_errors = 0
     while active_tasks.get(chat_id, {}).get("running"):
         messages, gifs, stickers, photos, videos = db.get("messages", []), db.get("gifs", []), db.get("stickers", []), db.get("photos", []), db.get("videos", [])
         targets = db.get("targets", [])
         if not targets: break
-        tags = ""
+        
+        # ساخت متن تگ (اسم نمایشی = اولین متن ذخیره شده، لینک = پروفایل/پیوی طرف)
+        tags_text = ""
+        display_name = messages[0] if messages else None
         for t in targets:
-            if isinstance(t["id"], str) and t["id"].startswith("@"): tags += f'<a href="https://t.me/{t["id"][1:]}">{t["name"]}</a> '
-            elif isinstance(t["id"], int): tags += f'<a href="tg://user?id={t["id"]}">{t["name"]}</a> '
+            name_to_show = display_name if display_name else t['name']
+            if isinstance(t["id"], str) and t["id"].startswith("@"):
+                tags_text += f'<a href="https://t.me/{t["id"][1:]}">{name_to_show}</a> '
+            elif isinstance(t["id"], int):
+                tags_text += f'<a href="tg://user?id={t["id"]}">{name_to_show}</a> '
+        
         kinds = []
         if messages: kinds.append("text")
         if gifs: kinds.append("gif")
@@ -337,11 +340,16 @@ async def spam_loop(chat_id, context):
         kind = random.choice(kinds)
         try:
             send_args = {"chat_id": int(chat_id), "parse_mode": "HTML"}
-            if kind == "text": msg = await context.bot.send_message(text=f"{tags} {random.choice(messages)}", **send_args)
-            elif kind == "gif": msg = await context.bot.send_animation(animation=random.choice(gifs), caption=f"{tags} {random.choice(messages) if messages else ''}".strip(), **send_args)
-            elif kind == "sticker": msg = await context.bot.send_sticker(sticker=random.choice(stickers), **send_args)
-            elif kind == "photo": msg = await context.bot.send_photo(photo=random.choice(photos), caption=f"{tags} {random.choice(messages) if messages else ''}".strip(), **send_args)
-            elif kind == "video": msg = await context.bot.send_video(video=random.choice(videos), caption=f"{tags} {random.choice(messages) if messages else ''}".strip(), **send_args)
+            if kind == "text": 
+                msg = await context.bot.send_message(text=f"{tags_text} {random.choice(messages) if messages else ''}".strip(), **send_args)
+            elif kind == "gif": 
+                msg = await context.bot.send_animation(animation=random.choice(gifs), caption=f"{tags_text} {random.choice(messages) if messages else ''}".strip(), **send_args)
+            elif kind == "sticker": 
+                msg = await context.bot.send_sticker(sticker=random.choice(stickers), **send_args)
+            elif kind == "photo": 
+                msg = await context.bot.send_photo(photo=random.choice(photos), caption=f"{tags_text} {random.choice(messages) if messages else ''}".strip(), **send_args)
+            elif kind == "video": 
+                msg = await context.bot.send_video(video=random.choice(videos), caption=f"{tags_text} {random.choice(messages) if messages else ''}".strip(), **send_args)
             sent += 1; consecutive_errors = 0
         except Exception as e:
             if "Flood" in str(e) or "Too Many" in str(e):
