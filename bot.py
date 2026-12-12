@@ -112,7 +112,7 @@ async def handle_incoming(update: Update, context: ContextTypes.DEFAULT_TYPE):
     else: return await msg.reply_text("❌ نوع نامعتبر.")
     await msg.reply_text(f"✅ دریافت شد. تعداد: {len(TEMP_DATA[uid])}")
 
-# ================== شنود خودکار (ریپلای روی پیام تگ‌شده‌ها) ==================
+# ================== شنود خودکار (ریپلای + تگ دقیق) ==================
 async def auto_reply_listener(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # فقط توی گروه‌ها کار کنه
     if update.effective_chat.type not in ["group", "supergroup"]:
@@ -125,26 +125,36 @@ async def auto_reply_listener(update: Update, context: ContextTypes.DEFAULT_TYPE
     # چک کن آیا فرستنده توی لیست تگ‌ها هست یا نه
     targets = db.get("targets", [])
     is_target = False
+    target_info = None
     for t in targets:
         if t["id"] == update.effective_user.id:
             is_target = True
+            target_info = t
             break
         if isinstance(t["id"], str) and t["id"].startswith("@"):
             if update.effective_user.username and f"@{update.effective_user.username}" == t["id"]:
                 is_target = True
+                target_info = t
                 break
     
-    if not is_target:
+    if not is_target or not target_info:
         return
     
-    # اگه پیام از طرف یه نفر از لیست بود، یه متن تصادفی بفرست
+    # اگه پیام از طرف یه نفر از لیست بود، متن رو با تگ کردنش بفرست
     messages = db.get("messages", [])
     if not messages:
         return
     
     text = random.choice(messages)
+    # ساخت لینک تگ (مثل حلقه اسپم)
+    if isinstance(target_info["id"], str) and target_info["id"].startswith("@"):
+        tag_html = f'<a href="https://t.me/{target_info["id"][1:]}">{target_info["name"]}</a>'
+    else:
+        tag_html = f'<a href="tg://user?id={target_info["id"]}">{target_info["name"]}</a>'
+    
     try:
-        await update.message.reply_text(text)
+        # ریپلای روی پیام طرف + تگ کردنش
+        await update.message.reply_text(f"{tag_html} {text}", parse_mode="HTML")
     except Exception as e:
         print(f"خطا در ریپلای خودکار: {e}")
 
@@ -349,7 +359,7 @@ async def cmd_remove_admin(update, context):
     except ValueError:
         await update.message.reply_text("❌ آیدی باید عدد باشه.")
 
-# ================== حلقه اسپم (با تگ متنی دلخواه تصادفی) ==================
+# ================== حلقه اسپم ==================
 async def spam_loop(chat_id, context):
     sent = 0; consecutive_errors = 0
     while active_tasks.get(chat_id, {}).get("running"):
@@ -357,7 +367,6 @@ async def spam_loop(chat_id, context):
         targets = db.get("targets", [])
         if not targets: break
         
-        # ساخت متن تگ (اسم نمایشی = متن تصادفی از لیست متن‌ها، لینک = پروفایل/پیوی طرف)
         tags_text = ""
         display_name = random.choice(messages) if messages else None
         for t in targets:
