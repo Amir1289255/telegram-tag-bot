@@ -112,6 +112,42 @@ async def handle_incoming(update: Update, context: ContextTypes.DEFAULT_TYPE):
     else: return await msg.reply_text("❌ نوع نامعتبر.")
     await msg.reply_text(f"✅ دریافت شد. تعداد: {len(TEMP_DATA[uid])}")
 
+# ================== شنود خودکار (ریپلای روی پیام تگ‌شده‌ها) ==================
+async def auto_reply_listener(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    # فقط توی گروه‌ها کار کنه
+    if update.effective_chat.type not in ["group", "supergroup"]:
+        return
+    
+    # اگه پیام از خود ربات بود، نادیده بگیر
+    if update.effective_user.id == context.bot.id:
+        return
+    
+    # چک کن آیا فرستنده توی لیست تگ‌ها هست یا نه
+    targets = db.get("targets", [])
+    is_target = False
+    for t in targets:
+        if t["id"] == update.effective_user.id:
+            is_target = True
+            break
+        if isinstance(t["id"], str) and t["id"].startswith("@"):
+            if update.effective_user.username and f"@{update.effective_user.username}" == t["id"]:
+                is_target = True
+                break
+    
+    if not is_target:
+        return
+    
+    # اگه پیام از طرف یه نفر از لیست بود، یه متن تصادفی بفرست
+    messages = db.get("messages", [])
+    if not messages:
+        return
+    
+    text = random.choice(messages)
+    try:
+        await update.message.reply_text(text)
+    except Exception as e:
+        print(f"خطا در ریپلای خودکار: {e}")
+
 # ================== آیدی ==================
 async def cmd_id(update, context):
     if not await is_admin(update, context): return
@@ -313,7 +349,7 @@ async def cmd_remove_admin(update, context):
     except ValueError:
         await update.message.reply_text("❌ آیدی باید عدد باشه.")
 
-# ================== حلقه اسپم (با تگ متنی دلخواه) ==================
+# ================== حلقه اسپم (با تگ متنی دلخواه تصادفی) ==================
 async def spam_loop(chat_id, context):
     sent = 0; consecutive_errors = 0
     while active_tasks.get(chat_id, {}).get("running"):
@@ -321,7 +357,7 @@ async def spam_loop(chat_id, context):
         targets = db.get("targets", [])
         if not targets: break
         
-        # ساخت متن تگ (اسم نمایشی = اولین متن ذخیره شده، لینک = پروفایل/پیوی طرف)
+        # ساخت متن تگ (اسم نمایشی = متن تصادفی از لیست متن‌ها، لینک = پروفایل/پیوی طرف)
         tags_text = ""
         display_name = random.choice(messages) if messages else None
         for t in targets:
@@ -445,6 +481,8 @@ def main():
     app.add_handler(CallbackQueryHandler(menu_handler, pattern="^menu_"))
     app.add_handler(CallbackQueryHandler(handle_delete_id, pattern="^del_id_"))
     app.add_handler(MessageHandler(filters.ALL & ~filters.COMMAND & ~filters.Regex(r'^\.'), handle_incoming))
+    # این خط برای شنود خودکار اضافه شد
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, auto_reply_listener))
     print("✅ ربات روشن شد...")
     app.run_polling()
 
