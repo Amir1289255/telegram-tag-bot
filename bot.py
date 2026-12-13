@@ -110,53 +110,6 @@ async def handle_incoming(update: Update, context: ContextTypes.DEFAULT_TYPE):
     else: return await msg.reply_text("❌ نوع نامعتبر.")
     await msg.reply_text(f"✅ دریافت شد. تعداد: {len(TEMP_DATA[uid])}")
 
-# ================== صف شنود خودکار ==================
-auto_reply_queue = []
-
-async def auto_reply_worker(context: ContextTypes.DEFAULT_TYPE):
-    while True:
-        if auto_reply_queue:
-            reply_func, tag_html, text = auto_reply_queue.pop(0)
-            try:
-                await reply_func(f"{tag_html} {text}", parse_mode="HTML")
-                await asyncio.sleep(random.uniform(3, 5))
-            except Exception as e:
-                if "Flood" in str(e) or "Too Many" in str(e):
-                    await asyncio.sleep(30)
-                print(f"خطا در ریپلای خودکار: {e}")
-        else:
-            await asyncio.sleep(1)
-
-async def auto_reply_listener(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if update.effective_chat.type not in ["group", "supergroup"]:
-        return
-    if update.effective_user.id == context.bot.id:
-        return
-    targets = db.get("targets", [])
-    is_target = False
-    target_info = None
-    for t in targets:
-        if t["id"] == update.effective_user.id:
-            is_target = True
-            target_info = t
-            break
-        if isinstance(t["id"], str) and t["id"].startswith("@"):
-            if update.effective_user.username and f"@{update.effective_user.username}" == t["id"]:
-                is_target = True
-                target_info = t
-                break
-    if not is_target or not target_info:
-        return
-    messages = db.get("messages", [])
-    if not messages:
-        return
-    text = random.choice(messages)
-    if isinstance(target_info["id"], str) and target_info["id"].startswith("@"):
-        tag_html = f'<a href="https://t.me/{target_info["id"][1:]}">{target_info["name"]}</a>'
-    else:
-        tag_html = f'<a href="tg://user?id={target_info["id"]}">{target_info["name"]}</a>'
-    auto_reply_queue.append((update.message.reply_text, tag_html, text))
-
 # ================== مدیریت گروه‌ها ==================
 async def cmd_register_group(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await is_admin(update, context): return
@@ -548,16 +501,11 @@ def main():
     threading.Thread(target=run_server, daemon=True).start()
     app = Application.builder().token(TOKEN).build()
     
-    async def start_worker(app):
-        asyncio.create_task(auto_reply_worker(app.bot))
-    app.post_init = start_worker
-    
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND & filters.Regex(r'^\.'), handle_text_cmds))
     app.add_handler(CallbackQueryHandler(handle_done, pattern="^done_"))
     app.add_handler(CallbackQueryHandler(menu_handler, pattern="^menu_"))
     app.add_handler(CallbackQueryHandler(handle_delete_id, pattern="^del_id_"))
     app.add_handler(MessageHandler(filters.ALL & ~filters.COMMAND & ~filters.Regex(r'^\.'), handle_incoming))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, auto_reply_listener))
     print("✅ ربات روشن شد...")
     app.run_polling()
 
