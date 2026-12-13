@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 # ⬇️ فقط این دو خط رو با اطلاعات خودت پر کن ⬇️
 TOKEN = "8954928840:AAEPK6WsdOr36cFNyNbOp8lYev8l1ijxunI"
-OWNER_ID = 8954928840
+OWNER_ID = 6112141058
 
 DB_FILE = "db.json"
 WAITING_FOR = {}
