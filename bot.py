@@ -74,7 +74,6 @@ async def handle_done(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def handle_incoming(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
     
-    # بررسی حالت بازیابی بکاپ
     if uid in WAITING_FOR and WAITING_FOR[uid] == "restore":
         if update.message.document:
             try:
@@ -101,7 +100,6 @@ async def handle_incoming(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text("⚠️ لطفاً فایل `backup_db.json` رو بفرست.")
             return
 
-    # حالت جمع‌آوری معمولی
     if uid not in WAITING_FOR: return
     kind = WAITING_FOR[uid]; msg = update.message
     if kind == "text" and msg.text: TEMP_DATA[uid].append(msg.text.strip())
@@ -112,17 +110,28 @@ async def handle_incoming(update: Update, context: ContextTypes.DEFAULT_TYPE):
     else: return await msg.reply_text("❌ نوع نامعتبر.")
     await msg.reply_text(f"✅ دریافت شد. تعداد: {len(TEMP_DATA[uid])}")
 
-# ================== شنود خودکار (ریپلای + تگ دقیق) ==================
+# ================== صف شنود خودکار ==================
+auto_reply_queue = []
+
+async def auto_reply_worker(context: ContextTypes.DEFAULT_TYPE):
+    while True:
+        if auto_reply_queue:
+            reply_func, tag_html, text = auto_reply_queue.pop(0)
+            try:
+                await reply_func(f"{tag_html} {text}", parse_mode="HTML")
+                await asyncio.sleep(random.uniform(3, 5))
+            except Exception as e:
+                if "Flood" in str(e) or "Too Many" in str(e):
+                    await asyncio.sleep(30)
+                print(f"خطا در ریپلای خودکار: {e}")
+        else:
+            await asyncio.sleep(1)
+
 async def auto_reply_listener(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    # فقط توی گروه‌ها کار کنه
     if update.effective_chat.type not in ["group", "supergroup"]:
         return
-    
-    # اگه پیام از خود ربات بود، نادیده بگیر
     if update.effective_user.id == context.bot.id:
         return
-    
-    # چک کن آیا فرستنده توی لیست تگ‌ها هست یا نه
     targets = db.get("targets", [])
     is_target = False
     target_info = None
@@ -136,27 +145,61 @@ async def auto_reply_listener(update: Update, context: ContextTypes.DEFAULT_TYPE
                 is_target = True
                 target_info = t
                 break
-    
     if not is_target or not target_info:
         return
-    
-    # اگه پیام از طرف یه نفر از لیست بود، متن رو با تگ کردنش بفرست
     messages = db.get("messages", [])
     if not messages:
         return
-    
     text = random.choice(messages)
-    # ساخت لینک تگ (مثل حلقه اسپم)
     if isinstance(target_info["id"], str) and target_info["id"].startswith("@"):
         tag_html = f'<a href="https://t.me/{target_info["id"][1:]}">{target_info["name"]}</a>'
     else:
         tag_html = f'<a href="tg://user?id={target_info["id"]}">{target_info["name"]}</a>'
-    
-    try:
-        # ریپلای روی پیام طرف + تگ کردنش
-        await update.message.reply_text(f"{tag_html} {text}", parse_mode="HTML")
-    except Exception as e:
-        print(f"خطا در ریپلای خودکار: {e}")
+    auto_reply_queue.append((update.message.reply_text, tag_html, text))
+
+# ================== مدیریت گروه‌ها ==================
+async def cmd_register_group(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await is_admin(update, context): return
+    if update.effective_chat.type not in ["group", "supergroup"]:
+        return await update.message.reply_text("⚠️ این دستور فقط توی گروه کار می‌کنه.")
+    chat_id = update.effective_chat.id
+    title = update.effective_chat.title or "بدون اسم"
+    db.setdefault("known_groups", [])
+    for g in db["known_groups"]:
+        if g["id"] == chat_id:
+            return await update.message.reply_text("⚠️ این گروه قبلاً ثبت شده.")
+    db["known_groups"].append({"id": chat_id, "title": title})
+    save_db(db)
+    await update.message.reply_text(f"✅ گروه «{title}» ثبت شد.")
+
+async def cmd_register_link(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await is_admin(update, context): return
+    if not context.args:
+        return await update.message.reply_text("فرمت: `.ثبت_لینک @username`", parse_mode="Markdown")
+    link = context.args[0]
+    if "t.me/" in link:
+        username = link.split("t.me/")[-1].split("/")[0]
+    else:
+        username = link.lstrip("@")
+    db.setdefault("known_groups", [])
+    for g in db["known_groups"]:
+        if g.get("username") == username:
+            return await update.message.reply_text("⚠️ این گروه قبلاً ثبت شده.")
+    db["known_groups"].append({"id": f"@{username}", "title": username, "username": username})
+    save_db(db)
+    await update.message.reply_text(f"✅ گروه «{username}» با لینک ثبت شد.")
+
+async def cmd_my_groups(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await is_admin(update, context): return
+    groups = db.get("known_groups", [])
+    if not groups:
+        return await update.message.reply_text("📭 هنوز گروهی ثبت نشده.\n\nبرای ثبت: ربات رو به گروه اضافه کن و `.ثبت` بزن، یا از `.ثبت_لینک` استفاده کن.")
+    text = "📋 **لیست گروه‌ها:**\n\n"
+    keyboard = []
+    for i, g in enumerate(groups):
+        text += f"{i+1}. {g['title']}\n"
+        keyboard.append([InlineKeyboardButton(f"🚀 شروع در {g['title']}", callback_data=f"startin_{g['id']}")])
+    await update.message.reply_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
 
 # ================== آیدی ==================
 async def cmd_id(update, context):
@@ -216,14 +259,14 @@ async def cmd_menu(update, context):
     kb = [
         [InlineKeyboardButton("📊 آمار", callback_data="menu_status"), InlineKeyboardButton("👥 ادمین‌ها", callback_data="menu_admins")],
         [InlineKeyboardButton("🎬 گیف‌ها", callback_data="menu_gifs"), InlineKeyboardButton("🎯 تگ‌ها", callback_data="menu_targets")],
+        [InlineKeyboardButton("📋 گروه‌ها", callback_data="menu_my_groups"), InlineKeyboardButton("📖 راهنما", callback_data="menu_help")],
         [InlineKeyboardButton("🛑 خاموش همه", callback_data="menu_stop"), InlineKeyboardButton("🚀 شروع اسپم", callback_data="menu_start")],
         [InlineKeyboardButton("📥 بکاپ", callback_data="menu_backup"), InlineKeyboardButton("♻️ بازیابی", callback_data="menu_restore")],
-        [InlineKeyboardButton("📖 راهنما", callback_data="menu_help")],
     ]
     text = "⚙️ **پنل مدیریت ربات**\n\n"
     text += f"📊 پیام‌ها: {len(db.get('messages', []))} | 👥 ادمین‌ها: {len(db.get('allowed_admins', [OWNER_ID]))}\n"
     text += f"🎯 تگ‌ها: {len(db.get('targets', []))} | 🎬 گیف: {len(db.get('gifs', []))}\n"
-    text += "⏱️ تاخیر: خودکار | 🔄 وضعیت: آماده"
+    text += f"📋 گروه‌ها: {len(db.get('known_groups', []))} | ⏱️ تاخیر: خودکار"
     await update.message.reply_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode="Markdown")
 
 # ================== هندلر منو ==================
@@ -268,22 +311,35 @@ async def menu_handler(update, context):
         keyboard.append([InlineKeyboardButton("🔙 برگشت به منو", callback_data="menu_back")])
         await q.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
         
+    elif q.data == "menu_my_groups":
+        await cmd_my_groups(q.message, context)
+        
+    elif q.data.startswith("startin_"):
+        target_id = q.data.split("_")[1]
+        if not db.get("targets"): 
+            return await q.edit_message_text("❌ اول انگشتش کن.")
+        if active_tasks.get(str(target_id), {}).get("running"):
+            return await q.edit_message_text("⚠️ قبلاً فعاله.")
+        active_tasks[str(target_id)] = {"running": True}
+        asyncio.create_task(spam_loop(str(target_id), context))
+        await q.edit_message_text(f"🚀 شروع شد در گروه مورد نظر!")
+        
     elif q.data == "menu_back":
         kb = [
             [InlineKeyboardButton("📊 آمار", callback_data="menu_status"), InlineKeyboardButton("👥 ادمین‌ها", callback_data="menu_admins")],
             [InlineKeyboardButton("🎬 گیف‌ها", callback_data="menu_gifs"), InlineKeyboardButton("🎯 تگ‌ها", callback_data="menu_targets")],
+            [InlineKeyboardButton("📋 گروه‌ها", callback_data="menu_my_groups"), InlineKeyboardButton("📖 راهنما", callback_data="menu_help")],
             [InlineKeyboardButton("🛑 خاموش همه", callback_data="menu_stop"), InlineKeyboardButton("🚀 شروع اسپم", callback_data="menu_start")],
             [InlineKeyboardButton("📥 بکاپ", callback_data="menu_backup"), InlineKeyboardButton("♻️ بازیابی", callback_data="menu_restore")],
-            [InlineKeyboardButton("📖 راهنما", callback_data="menu_help")],
         ]
         text = "⚙️ **پنل مدیریت ربات**\n\n"
         text += f"📊 پیام‌ها: {len(db.get('messages', []))} | 👥 ادمین‌ها: {len(db.get('allowed_admins', [OWNER_ID]))}\n"
         text += f"🎯 تگ‌ها: {len(db.get('targets', []))} | 🎬 گیف: {len(db.get('gifs', []))}\n"
-        text += "⏱️ تاخیر: خودکار | 🔄 وضعیت: آماده"
+        text += f"📋 گروه‌ها: {len(db.get('known_groups', []))} | ⏱️ تاخیر: خودکار"
         await q.edit_message_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode="Markdown")
         
     elif q.data == "menu_help":
-        await q.edit_message_text("📖 راهنما:\n`.متن` (PV) | `.گیف` (PV) | `.بکنش` | `.نکنش`\n`.انگشتش کن @user`")
+        await q.edit_message_text("📖 راهنما:\n`.متن` (PV) | `.گیف` (PV) | `.بکنش` | `.نکنش`\n`.انگشتش کن @user` | `.ثبت`")
         
     elif q.data == "menu_backup":
         try:
@@ -384,7 +440,7 @@ async def spam_loop(chat_id, context):
         if videos: kinds.append("video")
         kind = random.choice(kinds)
         try:
-            send_args = {"chat_id": int(chat_id), "parse_mode": "HTML"}
+            send_args = {"chat_id": chat_id, "parse_mode": "HTML"}
             if kind == "text": 
                 msg = await context.bot.send_message(text=f"{tags_text} {random.choice(messages) if messages else ''}".strip(), **send_args)
             elif kind == "gif": 
@@ -399,7 +455,8 @@ async def spam_loop(chat_id, context):
         except Exception as e:
             if "Flood" in str(e) or "Too Many" in str(e):
                 consecutive_errors += 1; await asyncio.sleep(30)
-            elif "Forbidden" in str(e): active_tasks[chat_id]["running"] = False; return
+            elif "Forbidden" in str(e) or "chat not found" in str(e): 
+                active_tasks[chat_id]["running"] = False; return
         delay = random.uniform(6, 12)
         if consecutive_errors > 0: delay += consecutive_errors * 5
         for _ in range(int(delay)):
@@ -436,6 +493,10 @@ async def cmd_help(update, context):
         "🖼️ `.استیکر` ➔ جمع‌آوری استیکر (PV)\n"
         "📸 `.عکس` ➔ جمع‌آوری عکس (PV)\n"
         "🎥 `.ویدیو` ➔ جمع‌آوری ویدیو (PV)\n\n"
+        "📋 **مدیریت گروه‌ها:**\n"
+        "`.ثبت` ➔ ثبت گروه فعلی\n"
+        "`.ثبت_لینک @user` ➔ ثبت با لینک\n"
+        "`.گروه‌ها` ➔ نمایش لیست گروه‌ها\n\n"
         "📝 `.متن‌ها` | `.پاک_متن`\n"
         "🎬 `.لیست_گیف` | `.پاک_گیف`\n"
         "🖼️ `.لیست_استیکر` | `.پاک_استیکر`\n"
@@ -463,6 +524,7 @@ async def handle_text_cmds(update, context):
         "پاک_عکس": cmd_clear_photos, "پاک_ویدیو": cmd_clear_videos,
         "بکنش": cmd_start, "نکنش": cmd_stop, "منو": cmd_menu, "راهنما": cmd_help,
         "ادمین": cmd_add_admin, "حذف_ادمین": cmd_remove_admin,
+        "ثبت": cmd_register_group, "ثبت_لینک": cmd_register_link, "گروه‌ها": cmd_my_groups,
     }
     if cmd_clean in ["انگشتش", "انگشتش_کن", "ایدی", "id"]: await cmd_id(update, context)
     elif cmd_clean in routes: await routes[cmd_clean](update, context)
@@ -485,12 +547,16 @@ def keep_alive():
 def main():
     threading.Thread(target=run_server, daemon=True).start()
     app = Application.builder().token(TOKEN).build()
+    
+    async def start_worker(app):
+        asyncio.create_task(auto_reply_worker(app.bot))
+    app.post_init = start_worker
+    
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND & filters.Regex(r'^\.'), handle_text_cmds))
     app.add_handler(CallbackQueryHandler(handle_done, pattern="^done_"))
     app.add_handler(CallbackQueryHandler(menu_handler, pattern="^menu_"))
     app.add_handler(CallbackQueryHandler(handle_delete_id, pattern="^del_id_"))
     app.add_handler(MessageHandler(filters.ALL & ~filters.COMMAND & ~filters.Regex(r'^\.'), handle_incoming))
-    # این خط برای شنود خودکار اضافه شد
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, auto_reply_listener))
     print("✅ ربات روشن شد...")
     app.run_polling()
