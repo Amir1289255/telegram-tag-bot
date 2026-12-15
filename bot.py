@@ -11,8 +11,8 @@ import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 # ⬇️ فقط این دو خط رو با اطلاعات خودت پر کن ⬇️
-TOKEN = "8954928840:AAEPK6WsdOr36cFNyNbOp8lYev8l1ijxunI"
-OWNER_ID = 6112141058
+TOKEN = "8966767817:AAGBmFdLe3pvfK5G_Nnm27t-FM3wflZ3b_g"
+OWNER_ID = 8217242114
 
 DB_FILE = "db.json"
 WAITING_FOR = {}
